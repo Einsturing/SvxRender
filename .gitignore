@@ -1,0 +1,13 @@
+target/
+.omx/
+.claude/
+
+# OS/editor
+.DS_Store
+Thumbs.db
+*.tmp
+*.log
+
+# Local visual outputs
+docs/visual-baseline/results/
+
