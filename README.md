@@ -1,67 +1,110 @@
 # SvxRender
 
-基于 Rust + wgpu 的体素格式渲染预览 Demo（阶段 1：需求与数据结构冻结）。
+Rust + wgpu 实时体素模型查看器，支持 SVX3 / SVXLOD 格式的解析、体素化与 GPU 渲染。
 
-## 阶段 1 结论
+## 功能概览
 
-- `.svx` 与 `.svx3` 使用同一解析器入口。
-- 当前样本 `basketball.svx3` 可识别为 JSON 结构文件。
-- MVP 最小必需字段冻结为：
-  - `format`（期望 `svx`）
-  - `version`（当前先支持 `3.0`）
-  - `dimensions.width/height/depth`（正整数）
-  - `voxels[]`（至少包含 `pos: [x, y, z]`）
+- **多格式解析** — 统一入口加载 `.svx` / `.svx3` / `.svxlod`，归一化为同一运行时模型
+- **双渲染后端**
+  - **RT 光线追踪**（默认）— GPU Compute Shader 实现 DDA 体素遍历 + SDF 球面追踪，GGX BRDF、AO、点光源阴影、TAA、色调映射、地面平面
+  - **Raster 光栅化** — 传统可见面网格 + 方向光照三角面渲染
+- **体素体积构建** — 占据网格、RGBA 颜色、SDF、材质参数纹理
+- **Macro-Occupancy 加速** — 粗粒度 Brick 网格跳过空区域，加速光线遍历
+- **LOD 下采样** — 自动降采样生成低精度体积（颜色平均、SDF 取最近面）
+- **轨道相机** — 旋转 / 平移 / 缩放 / 重置，兼容 MagicaVoxel 视角
+- **截图导出** — 按 `P` 或 `F12` 保存当前帧为 PNG
 
-## SVX/SVX3 最小可用结构（草案）
+## 项目结构
 
-顶层字段（MVP）：
-- `format: string`（required）
-- `version: string`（required）
-- `dimensions: { width, height, depth, voxel_size? }`（required）
-- `voxels: [{ pos, mat?, color? }]`（required）
-- `materials`（optional）
-- `meta`（optional）
-- `statistics`（optional）
+```
+SvxRender/
+├── src/
+│   ├── main.rs              # 入口：CLI 参数解析 + winit 事件循环
+│   ├── app.rs               # 应用主循环：解析、相机、渲染器协调
+│   ├── camera.rs            # OrbitCamera（轨道相机）
+│   ├── input.rs             # 输入控制器（键鼠映射）
+│   ├── svx/
+│   │   ├── types.rs         # SvxModel / Voxel / Dimensions / MaterialDef 等数据类型
+│   │   └── parser.rs        # SVX3 JSON 解析 + SVXLOD base64/gzip 解码
+│   ├── volume/
+│   │   ├── grid.rs          # OccupancyGrid（占据网格）
+│   │   ├── sdf.rs           # SignedDistanceField（有符号距离场）
+│   │   └── dense_volume.rs  # DenseVoxelVolume + MacroOccupancyGrid + LOD 下采样
+│   ├── mesh/
+│   │   └── voxel_mesher.rs  # 可见面网格生成（相邻体素面剔除）
+│   └── render/
+│       ├── mod.rs            # Renderer 统一分发
+│       ├── pipeline.rs       # Raster 后端（顶点/片元着色器）
+│       └── rt_pipeline.rs    # RT 后端（Compute Shader 光线追踪）
+├── tests/                    # 集成测试（解析、体积、网格、SDF、格式对等）
+├── tools/
+│   └── compare_screenshots/  # A/B 截图对比脚本（MSE / PSNR / Sobel / 直方图）
+├── docs/
+│   ├── acceptance-checklist.md
+│   ├── visual-baseline.md
+│   └── visual-baseline/cases/
+├── SVX3_SPECIFICATION.md     # SVX3 语义体素格式规范
+├── SVXLOD_SPECIFICATION.md   # SVXLOD 多细节层次格式规范
+└── roadmap.md                # 开发路线图
+```
 
-样本 `basketball.svx3` 观测值：
-- `format=svx`
-- `version=3.0`
-- `dimensions=33x33x34`
-- `voxels=4164`
-- `materials` 包含 `mat_0`
+## 构建与运行
 
-## 加载流程（MVP）
+```bash
+# 构建
+cargo build --release
 
-1. 读取文件扩展名，仅接受 `.svx` / `.svx3`。
-2. 以 UTF-8 文本方式读取文件。
-3. 解析 JSON。
-4. 校验必需字段：`format`、`version`、`dimensions`、`voxels`。
-5. 校验每个 `voxel.pos` 是否在尺寸范围内。
-6. 归一化为运行时模型结构，交给后续网格/渲染模块。
+# 默认以 RT 后端加载 basketball.svxlod
+cargo run --release
 
-## Demo 验收标准（阶段 1）
+# 指定模型和后端
+cargo run --release -- --backend rt path/to/model.svxlod
+cargo run --release -- --backend raster path/to/model.svx3
+```
 
-- 已形成可实现的数据结构草案（见 `src/lib.rs`）。
-- 已形成阶段验收清单（见 `docs/acceptance-checklist.md`）。
-- 已写明键位与手动验收流程初稿（见下文与验收清单）。
-- 已确认 `basketball.svx3` 可被识别。
+> 模型文件需放置在 `assets/models/` 目录下（已加入 `.gitignore`，不随仓库分发）。
 
-## 键位草案（后续实现目标）
+## 键位
 
-- 鼠标左键拖拽：旋转
-- 鼠标滚轮：缩放
-- 鼠标中键拖拽或 `Shift + 左键`：平移
-- `R`：重置视角
-- `Esc`：退出
+| 操作 | 按键 |
+|------|------|
+| 旋转 | 鼠标左键拖拽 |
+| 平移 | 鼠标中键拖拽 / Shift + 左键拖拽 |
+| 缩放 | 鼠标滚轮 |
+| 重置视角 | `R` |
+| 截图 | `P` / `F12` |
+| 退出 | `Esc` |
 
-## 手动验收流程初稿
+## 依赖
 
-1. 启动程序并加载 `basketball.svx3`。
-2. 确认控制台/日志显示识别到 `format=svx`、`version=3.0`、`dimensions=33x33x34`、`voxels=4164`。
-3. 操作旋转/缩放/平移/重置键位，确认交互响应正确。
-4. 保存一张加载 `basketball.svx3` 的截图作为验收证据。
+| 库 | 用途 |
+|----|------|
+| wgpu 0.19 | GPU 抽象（Vulkan / Metal / DX12 / WebGPU） |
+| winit 0.29 | 跨平台窗口与事件循环 |
+| glam 0.27 | 线性代数（Vec3 / Mat4 / 投影） |
+| serde + serde_json | JSON 解析 |
+| flate2 | gzip 解压（SVXLOD） |
+| base64 | Base64 解码（SVXLOD） |
+| png | PNG 截图编码 |
 
-## 当前限制
+## 支持的文件格式
 
-- 阶段 1 不包含渲染实现，仅冻结规格、流程和验收标准。
-- 若后续出现非 JSON 的 SVX 变体（如二进制/压缩），需扩展解析策略。
+### SVX3（`.svx` / `.svx3`）
+
+JSON 文本格式，直接描述体素数据。必需字段：`format`、`version`、`dimensions`、`voxels`。支持逐体素颜色、SDF、PBR 材质。
+
+### SVXLOD（`.svxlod`）
+
+多细节层次格式，基于 SVX3。体素数据以 base64 + gzip 压缩的二进制形式存储，位置使用 Delta-RLE 编码。相比等价 SVX3 大幅缩小（例：basketball 94 MB SVX3 → 2.4 MB SVXLOD）。
+
+## 测试
+
+```bash
+cargo test
+```
+
+集成测试覆盖：SVX3 / SVXLOD 解析、格式对等性、体素体积构建、网格生成、SDF 计算。
+
+## 许可
+
+私有项目，未公开授权。

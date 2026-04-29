@@ -11,3 +11,5 @@ Thumbs.db
 # Local visual outputs
 docs/visual-baseline/results/
 
+# Keep large/sample assets outside git (user local files)
+assets/
